@@ -7,6 +7,7 @@ const rs = (n) => "₹" + Number(n || 0).toLocaleString("en-IN");
 const T = {
   en: {
     media: "Got it 👍",
+    logo: (url) => url ? `Got your logo, it's on your store now 👍\n${url}` : "Got your logo 👍 It'll be on your store.",
     optedOut: "Okay, no more reminders from us. You can still message anytime.",
     error: "Sorry, something went wrong on our side. Please send that again in a minute.",
     followups: [
@@ -16,6 +17,7 @@ const T = {
   },
   hinglish: {
     media: "Mil gaya ji 👍",
+    logo: (url) => url ? `Logo mil gaya ji, store pe laga diya 👍\n${url}` : "Logo mil gaya ji 👍 Aapke store pe laga denge.",
     optedOut: "Theek hai, ab reminder nahi bhejenge. Aap kabhi bhi message kar sakte hain.",
     error: "Sorry, hamari taraf se kuch gadbad ho gayi. Ek minute baad dobara bhejiye.",
     followups: [
@@ -25,6 +27,7 @@ const T = {
   },
   hi: {
     media: "मिल गया जी 👍",
+    logo: (url) => url ? `लोगो मिल गया जी, स्टोर पर लगा दिया 👍\n${url}` : "लोगो मिल गया जी 👍 आपके स्टोर पर लगा देंगे।",
     optedOut: "ठीक है, अब रिमाइंडर नहीं भेजेंगे। आप कभी भी मैसेज कर सकते हैं।",
     error: "क्षमा करें, हमारी तरफ़ से कुछ गड़बड़ हुई। एक मिनट बाद दोबारा भेजिए।",
     followups: [
@@ -53,4 +56,4 @@ export function ownerSummary({ id, name, phone, text, lang, contact, kind }) {
 }
 
 export const OWNER_HELP =
-  "Owner commands:\n• Quote a question + type your answer OR an instruction (\"bol do kal ho jayega\") — you get a draft to approve\n• ok — send the draft (saved for next time) · or type a correction to redo it\n• once — send the draft but DON'T save it (one-off: a discount, a deal for this person) · also #12 once\n• #12 <answer> — same, for question 12\n• #12 as is <text> — send your exact words, no drafting\n• #12 =5 — reply with saved answer 5\n• #12 skip — ignore\n• #12 fix <better wording> — rewrite a saved answer\n• demo 98xxxxxxxx Shop Name — build that number a free 7-day demo store now\n• won 98xxxxxxxx / lost 98xxxxxxxx — mark how a lead ended (counted in the daily report)\n• ping — is the bot alive and is the backend reachable\n• reset 98xxxxxxxx — forget that chat's history, next message starts fresh\n• on 98xxxxxxxx — let the bot handle that chat (also old chats)\n• off 98xxxxxxxx — bot stays out of that chat\n\nSaved answers + business info: portal → Admin → WhatsApp bot.";
+  "Owner commands:\n• Quote a question + type your answer OR an instruction (\"bol do kal ho jayega\") — you get a draft to approve\n• ok — send the draft (saved for next time) · or type a correction to redo it\n• once — send the draft but DON'T save it (one-off: a discount, a deal for this person) · also #12 once\n• #12 <answer> — same, for question 12\n• #12 as is <text> — send your exact words, no drafting\n• #12 =5 — reply with saved answer 5\n• #12 skip — ignore\n• #12 fix <better wording> — rewrite a saved answer\n• demo 98xxxxxxxx Shop Name — build that number a free 7-day demo store now\n• plan 98xxxxxxxx Starter — put that demo store on a plan and get a payment link (add *paid* at the end if you already have the money) · asks you to confirm first\n• send an image with caption: logo 98xxxxxxxx (or the store's name) — change that store's logo. An image with the demo command works too\n• set 98xxxxxxxx city Surat — change a store's name, city, whatsapp, email, instagram or facebook\n\n*Reports* (add today, yesterday, week, month or 15 days)\n• stats — everything in one message\n• numbers · clients · stores · payments · orders · analytics\n• pending — everything waiting, with unpaid invoices\n• store shoe-hub (or a number) — one store in detail\n\n*More*\n• won 98xxxxxxxx / lost 98xxxxxxxx — mark how a lead ended (counted in the daily report)\n• ping — is the bot alive and is the backend reachable\n• reset 98xxxxxxxx — forget that chat's history, next message starts fresh\n• on 98xxxxxxxx — let the bot handle that chat (also old chats)\n• off 98xxxxxxxx — bot stays out of that chat\n\nSaved answers + business info: portal → Admin → WhatsApp bot.";

@@ -2,7 +2,7 @@
 // language question: every client message goes to the backend's /internal/wa/reply,
 // which holds the conversation. Anything it can't handle is sent to OWNER_PHONE,
 // and the owner's answer goes back to the client and is saved for next time.
-import makeWASocket, { useMultiFileAuthState, DisconnectReason, fetchLatestBaileysVersion, normalizeMessageContent, generateMessageIDV2, isWABusinessPlatform } from "baileys";
+import makeWASocket, { useMultiFileAuthState, DisconnectReason, fetchLatestBaileysVersion, normalizeMessageContent, generateMessageIDV2, isWABusinessPlatform, downloadMediaMessage } from "baileys";
 import pino from "pino";
 import QRCode from "qrcode";
 import fs from "fs";
@@ -41,6 +41,22 @@ async function api(method, path, body, timeoutMs = 90000) {
     headers: { "content-type": "application/json", "x-internal-key": WA_INTERNAL_KEY },
     body: body ? JSON.stringify(body) : undefined,
     signal: AbortSignal.timeout(timeoutMs),
+  });
+  const j = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error(j.error || `HTTP ${r.status}`);
+  return j;
+}
+// The image in a message, also when sent as a file (how people keep a logo sharp). null = no image.
+const imageOf = (m) => {
+  const c = normalizeMessageContent(m?.message);
+  const i = c?.imageMessage || c?.documentMessage;
+  return i && /^image\/(jpeg|png|webp)$/.test(i.mimetype || "") && Number(i.fileLength || 0) <= 8 * 1024 * 1024 ? i : null;
+};
+// Download it from WhatsApp and hand the file to the backend.
+async function sendImage(path, params, m) {
+  const file = await downloadMediaMessage(m, "buffer", {}, { logger: pino({ level: "warn" }), reuploadRequest: sock.updateMediaMessage });
+  const r = await fetch(`${BACKEND_URL.replace(/\/+$/, "")}/internal/wa${path}?${new URLSearchParams(params)}`, {
+    method: "POST", headers: { "content-type": imageOf(m).mimetype, "x-internal-key": WA_INTERNAL_KEY }, body: file, signal: AbortSignal.timeout(90000),
   });
   const j = await r.json().catch(() => ({}));
   if (!r.ok) throw new Error(j.error || `HTTP ${r.status}`);
@@ -114,7 +130,24 @@ const parseReply = (s) =>
   : /^as is\s+/i.test(s) ? { text: s.replace(/^as is\s+/i, ""), raw: true }
   : { text: s };
 
-async function handleOwner(jid, text, quoted) {
+// The plan waiting for your "confirm". The word is deliberately not "ok"/"yes": those send
+// the newest draft to a client, and after a restart or timeout that's what they'd do.
+let pendingPlan = null;
+const PLAN_CONFIRM_MS = 10 * 60e3;
+const dayIST = (d) => new Date(d).toLocaleDateString("en-IN", { timeZone: "Asia/Kolkata", day: "numeric", month: "short", year: "numeric" });
+
+async function handleOwner(jid, text, quoted, m) {
+  if (/^confirm$/i.test(text.trim())) {
+    const p = pendingPlan;
+    pendingPlan = null;
+    if (!p || Date.now() - p.at > PLAN_CONFIRM_MS) return send(jid, { text: "Nothing waiting to confirm. Send the *plan* command again" });
+    const r = await api("POST", "/demo/plan", p.body).catch((e) => ({ error: e.message }));
+    return send(jid, { text: r.error ? `⚠️ ${r.error}`
+      : r.paid ? `✅ ${r.slug} is on *${r.plan}*, paid (${r.invoice.invoice_no})\nLive until ${dayIST(r.invoice.period_end)}: ${r.url}`
+      : `✅ ${r.slug} is on *${r.plan}*. ${r.invoice.invoice_no}, ₹${r.amount}, due ${dayIST(r.invoice.due_date)}\n` +
+        (r.pay_url ? `Forward this payment link:\n${r.pay_url}` : `⚠️ Payment link failed. They can pay here: ${r.billing_url}`) });
+  }
+  pendingPlan = null;   // any other message drops it
   const onOff = text.match(/^(on|off)\s+([\d\s+]{10,})$/i);
   if (onOff) {
     const status = onOff[1].toLowerCase() === "on" ? "active" : "off";
@@ -141,8 +174,34 @@ async function handleOwner(jid, text, quoted) {
   if (demo) {
     const r = await api("POST", "/demo/create", { phone: demo[1], store_name: demo[2].trim(), name: demo[2].trim() })
       .catch((e) => ({ error: e.message }));
+    // sent as an image caption: that image is their logo
+    const logo = r.error || !imageOf(m) ? "" : await sendImage("/owner/logo", { target: r.slug }, m)
+      .then(() => "\n🖼 Logo added", (e) => `\n⚠️ Logo not added: ${e.message}`);
     return send(jid, { text: r.error ? `⚠️ ${r.error}`
-      : `🏪 ${r.reused ? "Already live" : "Demo store built"}: ${r.url}\n${r.products || 0} source(s) of products · runs ${r.days} days` });
+      : `🏪 ${r.reused ? "Already live" : "Demo store built"}: ${r.url}\n${r.products || 0} source(s) of products · runs ${r.days} days${logo}` });
+  }
+  const logoFor = text.match(/^logo\s+(.+)$/i);
+  if (logoFor) {
+    if (!imageOf(m)) return send(jid, { text: "Send the logo image (JPG, PNG or WebP, up to 8 MB) with this as its caption" });
+    const r = await sendImage("/owner/logo", { target: logoFor[1].trim() }, m).catch((e) => ({ error: e.message }));
+    return send(jid, { text: r.error ? `⚠️ ${r.error}` : `🖼 Logo changed: ${r.url}` });
+  }
+  const set = text.match(/^set\s+([\d\s+]{10,15}?|[a-z0-9-]+)\s+(name|city|whatsapp|email|instagram|facebook)\s+(.+)$/i);
+  if (set) {
+    const r = await api("POST", "/owner/set", { target: set[1], field: set[2], value: set[3] }).catch((e) => ({ error: e.message }));
+    return send(jid, { text: r.error ? `⚠️ ${r.error}` : `✅ ${r.slug}: ${set[2].toLowerCase()} is now ${r.value}\n${r.url}` });
+  }
+  // plan 98xxxxxxxx Starter [paid]: put a demo store on a plan. Asks before doing anything.
+  const plan = text.match(/^plan\s+([\d\s+]{10,15}?)\s+(.+?)(\s+paid)?$/i);
+  if (plan) {
+    const body = { phone: plan[1], plan: plan[2], paid: !!plan[3] };
+    const r = await api("POST", "/demo/plan", body).catch((e) => ({ error: e.message }));
+    if (r.error) return send(jid, { text: `⚠️ ${r.error}` });
+    pendingPlan = { at: Date.now(), body: { ...body, expect: r.token } };
+    return send(jid, { text: `Put *${r.slug}* on *${r.plan}* (₹${r.amount})?\n${r.url}\nPlan starts ${dayIST(r.starts_at)}\n\n` +
+      (r.paid ? "This records the payment as *already received*."
+        : `This creates an unpaid invoice and a payment link. ${r.status === "active" ? `The store goes offline if it isn't paid by ${dayIST(r.starts_at)}.` : "The store is paused and comes back once they pay."}`) +
+      "\n\nReply *confirm* within 10 minutes. Any other message cancels." });
   }
   const outcome = text.match(/^(won|lost|sold|converted)\s+([\d\s+]{10,})$/i);
   if (outcome) {
@@ -162,7 +221,10 @@ async function handleOwner(jid, text, quoted) {
   if (tag) body = { id: +tag[1], ...parseReply(tag[2].trim()) };
   else if (quoted && text) body = { owner_msg_id: quoted, ...parseReply(text) };
   else if (text && parseReply(text).confirm) body = parseReply(text);  // plain "ok" / "once" -> the latest draft
-  else return send(jid, { text: OWNER_HELP });
+  else {
+    const r = await api("POST", "/owner/ask", { text }).catch((e) => ({ text: `⚠️ ${e.message}` }));
+    return send(jid, { text: r.text || OWNER_HELP });
+  }
   try {
     const r = await api("POST", "/answer", body);
     const q = r.question;
@@ -228,7 +290,7 @@ async function handle(m) {
     return handleManualOut(jid, text);
   }
   if (c.stickerMessage) return;
-  if (phone && phone === OWNER) return handleOwner(jid, text, c.extendedTextMessage?.contextInfo?.stanzaId);
+  if (phone && phone === OWNER) return handleOwner(jid, text, c.extendedTextMessage?.contextInfo?.stanzaId, m);
 
   const kind = c.audioMessage ? "voice note" : c.imageMessage ? "image" : c.videoMessage ? "video" : c.documentMessage ? "document" : null;
   if (!text && !kind) return;
@@ -310,7 +372,7 @@ async function flush(jid) {
 async function reply(jid, p) {
   const { phone, name, lang, kind } = p.ctx;
   const media = p.media;
-  const text = p.parts.join("\n").trim();          // everything they said, as one message
+  let text = p.parts.join("\n").trim();            // everything they said, as one message
   const s = session(phone || jid);
 
   const escalate = async (question, holding, withMedia = false) => {
@@ -343,7 +405,21 @@ async function reply(jid, p) {
   };
 
   try {
-    if (kind) return await escalate(text || `[${kind}]`, t(lang).media, true);
+    if (kind) {
+      // One image that is their logo goes straight onto their store. Anything else, or any
+      // failure, is handed to the owner exactly as before.
+      const pic = media.length === 1 && imageOf(media[0]);
+      const caption = String(pic?.caption || "").trim();
+      const logo = pic ? await sendImage("/client-logo", { phone, jid, caption: caption || text }, media[0])
+        .catch((e) => { console.error("logo", e.message); return null; }) : null;
+      if (!logo?.used) return await escalate(text || `[${kind}]`, t(lang).media, true);
+      await send(OWNER_JID, { forward: media[0] }).catch(() => {});
+      await send(OWNER_JID, { text: `🖼 ${name || "+" + phone} sent this as their logo${logo.store_url ? `, now on ${logo.store_url}` : ", saved for their store"}` }).catch(() => {});
+      const line = t(lang).logo(logo.store_url);
+      if (await say(jid, line, () => paused(jid))) await api("POST", "/sent", { jid, text: line }).catch(() => {});
+      // They wrote something else along with it: that still gets its answer.
+      text = p.parts.filter((x) => x !== caption && !/^\W*(ye |yeh |this is |mera |my )?(mera |my )?logo( hai)?\W*$/i.test(x)).join("\n").trim();
+    }
     if (!text) return;
     const r = await api("POST", "/reply", { text, phone, jid, name }, AI_TIMEOUT);
     markInterest(jid, r.score);
