@@ -55,5 +55,39 @@ export function ownerSummary({ id, name, phone, text, lang, contact, kind }) {
   return lines.join("\n");
 }
 
+// The owner asking for a demo store in their own words -> { phone, name } (either may be ""),
+// or null when it isn't one. `half` is what an earlier message already gave.
+const PHONE = /(?<!\d)(?:\+?91[\s-]?)?([6-9]\d{4})[\s-]?(\d{5})(?!\d)/;
+const LABEL = /\b(?:(?:store|shop)\s*)?(?:name|naam)\b\s*(?:is\b|hai\b)?\s*[-–:=]*\s*([^\n]+)/i;
+const MAKE = /\b(make|create|build|bana\w*|ban[ao])\b/i;
+export function parseDemo(raw, half = null) {
+  const text = String(raw || "").trim();
+  if (/^(#|(plan|won|lost|sold|converted|set|logo|on|off|reset|store(?!\s+(name|naam)\b)|shop(?!\s+(name|naam)\b))\b)/i.test(text)) return null;
+  const m = text.match(PHONE);
+  const phone = m ? m[1] + m[2] : "";
+  const rest = text.replace(PHONE, " ");
+  const label = rest.match(LABEL)?.[1].trim() || "";
+  // The other half of a request: only a bare number or a labelled name. "Hi" must not become a shop.
+  if (half && !/\bdemo\b/i.test(text)) {
+    const bare = phone && !/[\p{L}]/u.test(rest);
+    return bare || label ? { phone: phone || half.phone, name: label || half.name } : null;
+  }
+  // "Store name - Visionaries" on its own: the first half, the number comes next.
+  if (label && !phone && /^(store|shop)\s+(name|naam)\b/i.test(text)) return { phone: "", name: label };
+  if (!/\bdemo\b/i.test(text)) return null;
+  const starts = /^demo\b/i.test(text);
+  // Without a number it has to be clearly a request, not a sentence that mentions a demo.
+  if (!phone && !(MAKE.test(text) && text.split(/\s+/).length <= 8) && !(starts && /^demo\s+\S+$/i.test(text))) return null;
+  if (!phone && /\b(today|yesterday|week|month|aaj|kal|analytics|stats)\b/i.test(text)) return null;
+  if (label) return { phone, name: label };
+  // The exact command keeps the name as typed; otherwise what's left after the asking words is the name.
+  const name = starts && phone ? rest.replace(/^demo\s*/i, "")
+    : rest.replace(/\b(please|pls|make|create|build|banao|bana ?do|bana ?dena|bana|do|ek|a|an|the|new|free|demo|stores?|shops?|websites?|sites?|for|on|with|number|mobile|named|called|ka|ke|ki|liye|me|hai)\b/gi, " ");
+  return { phone, name: name.replace(/\s+/g, " ").replace(/^[\s\-–:,.]+|[\s\-–:,.]+$/g, "") };
+}
+
+// Said when a message to the bot isn't a command: short, the full list is one word away.
+export const OWNER_HINT = "I didn't get that. Some things you can send:\n• demo 98xxxxxxxx Shop Name\n• stats\n• pending\n\nTo answer a client, quote their question. Send *help* for everything.";
+
 export const OWNER_HELP =
-  "Owner commands:\n• Quote a question + type your answer OR an instruction (\"bol do kal ho jayega\") — you get a draft to approve\n• ok — send the draft (saved for next time) · or type a correction to redo it\n• once — send the draft but DON'T save it (one-off: a discount, a deal for this person) · also #12 once\n• #12 <answer> — same, for question 12\n• #12 as is <text> — send your exact words, no drafting\n• #12 =5 — reply with saved answer 5\n• #12 skip — ignore\n• #12 fix <better wording> — rewrite a saved answer\n• demo 98xxxxxxxx Shop Name — build that number a free 7-day demo store now\n• plan 98xxxxxxxx Starter — put that demo store on a plan and get a payment link (add *paid* at the end if you already have the money) · asks you to confirm first\n• send an image with caption: logo 98xxxxxxxx (or the store's name) — change that store's logo. An image with the demo command works too\n• set 98xxxxxxxx city Surat — change a store's name, city, whatsapp, email, instagram or facebook\n\n*Reports* (add today, yesterday, week, month or 15 days)\n• stats — everything in one message\n• numbers · clients · stores · payments · orders · analytics\n• pending — everything waiting, with unpaid invoices\n• store shoe-hub (or a number) — one store in detail\n\n*More*\n• won 98xxxxxxxx / lost 98xxxxxxxx — mark how a lead ended (counted in the daily report)\n• ping — is the bot alive and is the backend reachable\n• reset 98xxxxxxxx — forget that chat's history, next message starts fresh\n• on 98xxxxxxxx — let the bot handle that chat (also old chats)\n• off 98xxxxxxxx — bot stays out of that chat\n\nSaved answers + business info: portal → Admin → WhatsApp bot.";
+  "Owner commands:\n• Quote a question + type your answer OR an instruction (\"bol do kal ho jayega\") — you get a draft to approve\n• ok — send the draft (saved for next time) · or type a correction to redo it\n• once — send the draft but DON'T save it (one-off: a discount, a deal for this person) · also #12 once\n• #12 <answer> — same, for question 12\n• #12 as is <text> — send your exact words, no drafting\n• #12 =5 — reply with saved answer 5\n• #12 skip — ignore\n• #12 fix <better wording> — rewrite a saved answer\n• demo 98xxxxxxxx Shop Name — build that number a free 7-day demo store now\n• plan 98xxxxxxxx Starter — put that demo store on a plan and get a payment link (add *paid* at the end if you already have the money) · asks you to confirm first\n• send an image with caption: logo 98xxxxxxxx (or the store's name) — change that store's logo. An image with the demo command works too\n• set 98xxxxxxxx city Surat — change a store's name, city, whatsapp, email, instagram, facebook or layout\n\nOr just say it in your own words, I'll ask before changing anything.\n\n*Reports* (add today, yesterday, week, month or 15 days)\n• stats — everything in one message\n• numbers · clients · stores · payments · orders · analytics\n• pending — everything waiting, with unpaid invoices\n• store shoe-hub (or a number) — one store in detail\n\n*More*\n• won 98xxxxxxxx / lost 98xxxxxxxx — mark how a lead ended (counted in the daily report)\n• ping — is the bot alive and is the backend reachable\n• reset 98xxxxxxxx — forget that chat's history, next message starts fresh\n• on 98xxxxxxxx — let the bot handle that chat (also old chats)\n• off 98xxxxxxxx — bot stays out of that chat\n\nSaved answers + business info: portal → Admin → WhatsApp bot.";

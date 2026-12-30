@@ -7,7 +7,7 @@ import pino from "pino";
 import QRCode from "qrcode";
 import fs from "fs";
 import http from "http";
-import { t, ownerSummary, OWNER_HELP } from "./texts.js";
+import { t, ownerSummary, OWNER_HELP, OWNER_HINT, parseDemo } from "./texts.js";
 
 // Baileys' encryption layer console.logs a whole "Closing session: SessionEntry {…}"
 // dump every time it re-keys with a contact. It is normal, it is not an error, and it
@@ -82,6 +82,7 @@ async function send(jid, content) {
   const messageId = generateMessageIDV2(sock.user?.id);
   botSent.add(messageId);
   if (botSent.size > 5000) botSent.delete(botSent.values().next().value);
+  if (jid === ownerJid && content.text) logOwner("bot", content.text);
   return sock.sendMessage(jid, content, { messageId });
 }
 
@@ -134,21 +135,30 @@ const parseReply = (s) =>
 // The plan waiting for your "confirm". The word is deliberately not "ok"/"yes": those send
 // the newest draft to a client, and after a restart or timeout that's what they'd do.
 let pendingPlan = null;
+let pendingCmd = null;    // { cmd, m, at }: what the assistant understood, waiting for the same "confirm"
+let ownerJid = OWNER_JID; // may be a private "@lid" id
+const ownerLog = [];      // the recent owner chat, so "haan wahi wala" makes sense to the assistant
+const logOwner = (role, text) => { ownerLog.push({ role, text: text.slice(0, 500) }); if (ownerLog.length > 12) ownerLog.shift(); };
+let pendingDemo = null;   // { phone, name, at }: half of a demo request, waiting for the other half
 const PLAN_CONFIRM_MS = 10 * 60e3;
 const dayIST = (d) => new Date(d).toLocaleDateString("en-IN", { timeZone: "Asia/Kolkata", day: "numeric", month: "short", year: "numeric" });
 
 async function handleOwner(jid, text, quoted, m) {
+  ownerJid = jid;
+  const before = ownerLog.slice();
+  if (text) logOwner("owner", text);
   if (/^confirm$/i.test(text.trim())) {
-    const p = pendingPlan;
-    pendingPlan = null;
-    if (!p || Date.now() - p.at > PLAN_CONFIRM_MS) return send(jid, { text: "Nothing waiting to confirm. Send the *plan* command again" });
+    const p = pendingPlan, c = pendingCmd;
+    pendingPlan = pendingCmd = null;
+    if (c && Date.now() - c.at <= PLAN_CONFIRM_MS) return handleOwner(jid, c.cmd, null, c.m);
+    if (!p || Date.now() - p.at > PLAN_CONFIRM_MS) return send(jid, { text: "Nothing is waiting to be confirmed. Tell me again what you want to do" });
     const r = await api("POST", "/demo/plan", p.body).catch((e) => ({ error: e.message }));
     return send(jid, { text: r.error ? `⚠️ ${r.error}`
       : r.paid ? `✅ ${r.slug} is on *${r.plan}*, paid (${r.invoice.invoice_no})\nLive until ${dayIST(r.invoice.period_end)}: ${r.url}`
       : `✅ ${r.slug} is on *${r.plan}*. ${r.invoice.invoice_no}, ₹${r.amount}, due ${dayIST(r.invoice.due_date)}\n` +
         (r.pay_url ? `Forward this payment link:\n${r.pay_url}` : `⚠️ Payment link failed. They can pay here: ${r.billing_url}`) });
   }
-  pendingPlan = null;   // any other message drops it
+  pendingPlan = pendingCmd = null;   // any other message drops it
   const onOff = text.match(/^(on|off)\s+([\d\s+]{10,})$/i);
   if (onOff) {
     const status = onOff[1].toLowerCase() === "on" ? "active" : "off";
@@ -170,16 +180,25 @@ async function handleOwner(jid, text, quoted, m) {
     const ok = await api("GET", "/questions/stale?hours=999999").then(() => "reachable").catch((e) => `UNREACHABLE (${e.message})`);
     return send(jid, { text: `✅ Bot alive · connected · up ${up} min\nBackend: ${ok}` });
   }
-  // demo 98xxxxxxxx Shop Name — build someone a demo store yourself, without the assistant.
-  const demo = text.match(/^demo\s+([\d\s+]{10,15}?)\s+(.+)$/i);
+  if (/^(help|commands?|menu|\?)$/i.test(text.trim())) return send(jid, { text: OWNER_HELP });
+  // "demo 98xxxxxxxx Shop Name", or in your own words, or the number and the name in two
+  // messages — build someone a demo store yourself, without the assistant.
+  const half = pendingDemo && Date.now() - pendingDemo.at < PLAN_CONFIRM_MS ? pendingDemo : null;
+  const demo = quoted ? null : parseDemo(text, half);
+  if (demo) pendingDemo = null;   // a "hi" in between doesn't lose the half we have
+  if (demo && !(demo.phone && demo.name)) {
+    pendingDemo = { ...demo, at: Date.now() };
+    return send(jid, { text: demo.phone ? `What should the store for ${demo.phone} be called? Send:\nname - Shop Name`
+      : demo.name ? `Which mobile number is *${demo.name}* for? Just send the number` : "Send the mobile number and store name, like:\ndemo 98xxxxxxxx Shop Name" });
+  }
   if (demo) {
-    const r = await api("POST", "/demo/create", { phone: demo[1], store_name: demo[2].trim(), name: demo[2].trim() })
+    const r = await api("POST", "/demo/create", { phone: demo.phone, store_name: demo.name, name: demo.name })
       .catch((e) => ({ error: e.message }));
     // sent as an image caption: that image is their logo
     const logo = r.error || !imageOf(m) ? "" : await sendImage("/owner/logo", { target: r.slug }, m)
       .then(() => "\n🖼 Logo added", (e) => `\n⚠️ Logo not added: ${e.message}`);
     return send(jid, { text: r.error ? `⚠️ ${r.error}`
-      : `🏪 ${r.reused ? "Already live" : "Demo store built"}: ${r.url}\n${r.products || 0} source(s) of products · runs ${r.days} days${logo}` });
+      : `🏪 ${r.reused ? "Already live" : "Demo store built"}: ${r.url}\n${r.reused ? "" : `${r.sources || 0} supplier(s) of products · `}runs ${r.days} days${logo}` });
   }
   const logoFor = text.match(/^logo\s+(.+)$/i);
   if (logoFor) {
@@ -187,7 +206,7 @@ async function handleOwner(jid, text, quoted, m) {
     const r = await sendImage("/owner/logo", { target: logoFor[1].trim() }, m).catch((e) => ({ error: e.message }));
     return send(jid, { text: r.error ? `⚠️ ${r.error}` : `🖼 Logo changed: ${r.url}` });
   }
-  const set = text.match(/^set\s+([\d\s+]{10,15}?|[a-z0-9-]+)\s+(name|city|whatsapp|email|instagram|facebook)\s+(.+)$/i);
+  const set = text.match(/^set\s+([\d\s+]{10,15}?|[a-z0-9-]+)\s+(name|city|whatsapp|email|instagram|facebook|layout)\s+(.+)$/i);
   if (set) {
     const r = await api("POST", "/owner/set", { target: set[1], field: set[2], value: set[3] }).catch((e) => ({ error: e.message }));
     return send(jid, { text: r.error ? `⚠️ ${r.error}` : `✅ ${r.slug}: ${set[2].toLowerCase()} is now ${r.value}\n${r.url}` });
@@ -223,8 +242,16 @@ async function handleOwner(jid, text, quoted, m) {
   else if (quoted && text) body = { owner_msg_id: quoted, ...parseReply(text) };
   else if (text && parseReply(text).confirm) body = parseReply(text);  // plain "ok" / "once" -> the latest draft
   else {
-    const r = await api("POST", "/owner/ask", { text }).catch((e) => ({ text: `⚠️ ${e.message}` }));
-    return send(jid, { text: r.text || OWNER_HELP });
+    // Your own words: the backend answers, or says which command you meant.
+    const r = await api("POST", "/owner/ask", { text: imageOf(m) ? `${text} [sent with an image]` : text, history: before }, AI_TIMEOUT)
+      .catch((e) => ({ text: `⚠️ ${e.message}` }));
+    if (!r.command) return send(jid, { text: r.text || OWNER_HINT });
+    // These two show you what will happen and wait for your OK by themselves (a plan preview, a
+    // draft). "#12 ok" would send without showing, so only a plain note goes that way.
+    const note = r.command.match(/^#\d+\s+(.+)$/);
+    if (/^plan\s/i.test(r.command) || (note && parseReply(note[1]).text && !parseReply(note[1]).raw && !parseReply(note[1]).fix)) return handleOwner(jid, r.command, null, m);
+    pendingCmd = { cmd: r.command, m, at: Date.now() };
+    return send(jid, { text: `${r.text ? r.text + "\n\n" : ""}👉 ${r.command}\n\nReply *confirm* to do it.` });
   }
   try {
     const r = await api("POST", "/answer", body);
