@@ -135,6 +135,7 @@ const parseReply = (s) =>
 // The plan waiting for your "confirm". The word is deliberately not "ok"/"yes": those send
 // the newest draft to a client, and after a restart or timeout that's what they'd do.
 let pendingPlan = null;
+let pendingMsg = null;    // { jid, phone, who, draft, id, at }: a message to someone, waiting for "confirm"
 let pendingCmd = null;    // { cmd, m, at }: what the assistant understood, waiting for the same "confirm"
 let ownerJid = OWNER_JID; // may be a private "@lid" id
 const ownerLog = [];      // the recent owner chat, so "haan wahi wala" makes sense to the assistant
@@ -143,10 +144,44 @@ let pendingDemo = null;   // { phone, name, at }: half of a demo request, waitin
 const PLAN_CONFIRM_MS = 10 * 60e3;
 const dayIST = (d) => new Date(d).toLocaleDateString("en-IN", { timeZone: "Asia/Kolkata", day: "numeric", month: "short", year: "numeric" });
 
+// "tell 98xxxxxxxx [what to say]": the first 10 digits (after an optional 91) are the number.
+const TELL = /^(?:tell|(?:please\s+)?(?:reply|message|msg)(?:\s+(?:to|this|number|ko))*)\s+(?:\+?91[\s-]?)?([6-9]\d{4}[\s-]?\d{5})(?!\d)\s*([\s\S]*)$/i;
+
+// Draft a message to any number and show it. Nothing is sent before "confirm".
+async function draftTo(jid, number, note, previousDraft) {
+  const pnJid = `91${number.replace(/\D/g, "").slice(-10)}@s.whatsapp.net`;
+  const lid = await sock.signalRepository?.lidMapping?.getLIDForPN?.(pnJid)?.catch?.(() => null);
+  const p = parseReply(note);
+  const r = await api("POST", "/owner/message", { phone: number, jids: [pnJid, lid].filter(Boolean), note: p.text ?? note, raw: !!p.raw, previousDraft }, AI_TIMEOUT)
+    .catch((e) => ({ error: e.message }));
+  if (r.error) return send(jid, { text: `⚠️ ${r.error}` });
+  const who = r.name ? `${r.name} (+${r.phone})` : `+${r.phone}`;
+  const shown = await send(jid, { text: `📝 To ${who}\n` + (r.lastFromThem ? `They said: "${r.lastFromThem.slice(0, 120)}"\n` : r.known ? "" : "You haven't chatted with this number before\n") +
+    `\n${r.draft}\n\nReply *confirm* to send it, or tell me what to change.` +
+    (r.botOff ? `\n\nThe bot is off in this chat, so it won't answer their reply. To change that: on ${r.phone.slice(-10)}` : "") +
+    (r.open.length ? `\n\nStill open from this chat: ${r.open.map((i) => "#" + i).join(", ")}` : "") });
+  pendingMsg = { jid: r.jid, phone: r.phone, who, draft: r.draft, id: shown?.key?.id, at: Date.now() };
+}
+
 async function handleOwner(jid, text, quoted, m) {
   ownerJid = jid;
   const before = ownerLog.slice();
   if (text) logOwner("owner", text);
+  // The message draft first: "ok" counts too while it is the thing in front of you, unless you
+  // quoted something else. Quoting the draft with other words changes it.
+  const msg = pendingMsg;
+  pendingMsg = null;
+  if (msg && (!quoted || quoted === msg.id) && (/^confirm$/i.test(text.trim()) || parseReply(text).confirm)) {
+    if (Date.now() - msg.at > PLAN_CONFIRM_MS) return send(jid, { text: `That draft is more than 10 minutes old, so I didn't send it. Say "tell ${msg.phone.slice(-10)}" for a fresh one` });
+    try {
+      // Makes it the bot's chat if it's a new number, so their reply gets answered.
+      await api("POST", "/chats/event", { jid: msg.jid, phone: msg.phone, dir: "out" }).catch(() => {});
+      await say(msg.jid, msg.draft);
+    } catch (e) { return send(jid, { text: `⚠️ Not sent to ${msg.who}: ${e.message}` }); }
+    await api("POST", "/sent", { jid: msg.jid, text: msg.draft }).catch(() => {});
+    return send(jid, { text: `✅ Sent to ${msg.who}` });
+  }
+  if (msg && quoted === msg.id && text) return draftTo(jid, msg.phone, text, msg.draft);
   if (/^confirm$/i.test(text.trim())) {
     const p = pendingPlan, c = pendingCmd;
     pendingPlan = pendingCmd = null;
@@ -175,6 +210,8 @@ async function handleOwner(jid, text, quoted, m) {
       : r.updated ? `✅ Bot ${onOff[1].toLowerCase()} for ${num} (${r.updated} chat${r.updated > 1 ? "s" : ""} updated)`
       : `No chat found for ${num}` });
   }
+  const tell = quoted ? null : text.match(TELL);
+  if (tell) return draftTo(jid, tell[1], tell[2].trim());
   if (/^(ping|status)$/i.test(text.trim())) {
     const up = Math.round(process.uptime() / 60);
     const ok = await api("GET", "/questions/stale?hours=999999").then(() => "reachable").catch((e) => `UNREACHABLE (${e.message})`);
@@ -246,6 +283,9 @@ async function handleOwner(jid, text, quoted, m) {
     const r = await api("POST", "/owner/ask", { text: imageOf(m) ? `${text} [sent with an image]` : text, history: before }, AI_TIMEOUT)
       .catch((e) => ({ text: `⚠️ ${e.message}` }));
     if (!r.command) return send(jid, { text: r.text || OWNER_HINT });
+    // A correction to the draft you were just shown keeps that draft; a new person starts fresh.
+    const to = r.command.match(TELL);
+    if (to) return draftTo(jid, to[1], to[2].trim(), msg && to[2] && msg.phone.endsWith(to[1].replace(/\D/g, "")) ? msg.draft : undefined);
     // These two show you what will happen and wait for your OK by themselves (a plan preview, a
     // draft). "#12 ok" would send without showing, so only a plain note goes that way.
     const note = r.command.match(/^#\d+\s+(.+)$/);
