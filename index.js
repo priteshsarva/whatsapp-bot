@@ -6,6 +6,7 @@ import makeWASocket, { useMultiFileAuthState, DisconnectReason, fetchLatestBaile
 import pino from "pino";
 import QRCode from "qrcode";
 import fs from "fs";
+import http from "http";
 import { t, ownerSummary, OWNER_HELP } from "./texts.js";
 
 // Baileys' encryption layer console.logs a whole "Closing session: SessionEntry {…}"
@@ -446,6 +447,10 @@ async function reply(jid, p) {
     await escalate(text || "[failed to process]", null).catch(() => {});
   }
 }
+
+// A Render "Web Service" only goes Live once something answers on PORT. Hosts that don't set
+// PORT (pm2, a Background Worker) don't need this and don't get it.
+if (process.env.PORT) http.createServer((_req, res) => res.end("ok")).listen(process.env.PORT, "0.0.0.0");
 
 async function start() {
   const { state, saveCreds } = await useMultiFileAuthState(AUTH_DIR);
