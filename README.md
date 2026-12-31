@@ -18,7 +18,8 @@ Node 20.6+ (uses `--env-file`).
 - `on 98xxxxxxxx` / `off 98xxxxxxxx`: hand a chat to the bot (including an old one) or keep the bot out of it
 
 ## Which chats the bot handles
-- Only chats that start on or after `GO_LIVE`. Chats found in WhatsApp's history sync when you scan the QR are marked legacy, and the bot never touches them.
+- Only chats that start on or after `GO_LIVE`. Chats found in WhatsApp's history sync when you scan the QR are marked legacy, and the bot never touches them. Chats already on record that began earlier are left alone too; send `on 98xxxxxxxx` to hand one to the bot. `ping` shows the date in use.
+- The bot never messages a new number by itself. An uploaded outreach sheet stays paused until you press "Resume sending" in the portal, and that lasts for that day only.
 - You start a chat by typing the first message yourself on the bot phone. The bot carries on once the client replies.
 - If you type in a chat after the client has replied, the bot stays quiet there for `PAUSE_MIN` minutes.
 - Follow-ups go out after `FOLLOWUP_DAYS` quiet days, at most `FOLLOWUP_MAX` times, between 10:00 and 19:00 IST. They are skipped while a question is waiting on you. A client can reply "stop" to stop them.

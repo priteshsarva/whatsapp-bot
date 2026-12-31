@@ -215,7 +215,7 @@ async function handleOwner(jid, text, quoted, m) {
   if (/^(ping|status)$/i.test(text.trim())) {
     const up = Math.round(process.uptime() / 60);
     const ok = await api("GET", "/questions/stale?hours=999999").then(() => "reachable").catch((e) => `UNREACHABLE (${e.message})`);
-    return send(jid, { text: `✅ Bot alive · connected · up ${up} min\nBackend: ${ok}` });
+    return send(jid, { text: `✅ Bot alive · connected · up ${up} min\nHandling chats that start from ${GO_LIVE}\nBackend: ${ok}` });
   }
   if (/^(help|commands?|menu|\?)$/i.test(text.trim())) return send(jid, { text: OWNER_HELP });
   // "demo 98xxxxxxxx Shop Name", or in your own words, or the number and the name in two
@@ -370,6 +370,7 @@ async function handle(m) {
   // Answering it would be the bot talking to a robot, so we wait for the actual person.
   const { chat, auto } = await api("POST", "/chats/event", { jid, phone, dir: "in", text });
   if (chat.status !== "active" || auto) return;
+  if (new Date(chat.started_at).getTime() < GO_LIVE_MS) return;   // began before the start date
   // Don't re-answer something we already replied to (ids are deduped at the top). The
   // timestamp check only drops CLEARLY stale backlog (5+ min older than our last reply) —
   // a tight comparison silences the chat whenever the sender's phone clock runs behind the server's.
@@ -535,7 +536,12 @@ async function start() {
       console.log("Scan with the BOT phone: WhatsApp → Linked devices → Link a device\n" + await QRCode.toString(qr, { type: "terminal", small: true }));
       pushStatus("qr", qr);
     }
-    if (connection === "open") { console.log("WhatsApp connected"); pushStatus("connected"); }
+    if (connection === "open") { 
+      console.log(`WhatsApp connected · handling chats that start from ${GO_LIVE}`);
+      pushStatus("connected");
+      api("POST", "/chats/golive", { from: new Date(GO_LIVE_MS).toISOString() })
+        .then((r) => r.left_alone && console.log(`${r.left_alone} older chats left to you`), (e) => console.error("golive", e.message));
+    }
     if (connection === "close") {
       const code = lastDisconnect?.error?.output?.statusCode;
       if (code === DisconnectReason.loggedOut) {
@@ -559,7 +565,38 @@ async function start() {
     if (states.some((s) => s === "composing" || s === "recording")) hold(id, WAIT_MS);
     else if (states.length) hold(id, TYPING_STOP_MS);
   });
-  if (freshLink) sock.ev.on("messaging-history.set", ({ chats, messages }) => markLegacy(chats, messages).catch((e) => console.error("legacy", e.message)));
+  if (freshLink) sock.ev.on("messaging-history.set", ({ chats, messages }) => { markLegacy(chats, messages).catch((e) => console.error("legacy", e.message)); collectMissed(messages); });
+}
+
+// After a new QR scan, today's messages come as history, not as new messages, so a client who
+// wrote while the bot was logged out would never be answered. History arrives in pieces and an
+// old chat can look new in the first one, so wait until it has been quiet for a minute.
+const missed = new Map();   // jid -> { old: seen before GO_LIVE, msgs: Map(id -> message) }
+let missedTimer;
+function collectMissed(messages = []) {
+  for (const m of messages) {
+    const jid = m.key?.remoteJid, at = msOf(m.messageTimestamp);
+    if (!jid || !at) continue;
+    const c = missed.get(jid) || { old: false, msgs: new Map() };
+    missed.set(jid, c);
+    if (at < GO_LIVE_MS) c.old = true; else c.msgs.set(m.key.id, m);
+  }
+  clearTimeout(missedTimer);
+  missedTimer = setTimeout(() => answerMissed().catch((e) => console.error("missed", e.message)), 60e3);
+}
+async function answerMissed() {
+  const chats = [...missed.values()];
+  missed.clear();
+  for (const c of chats) {
+    if (c.old) continue;
+    const msgs = [...c.msgs.values()].sort((a, b) => msOf(a.messageTimestamp) - msOf(b.messageTimestamp));
+    const waiting = msgs.slice(msgs.findLastIndex((m) => m.key.fromMe) + 1);   // what they wrote since our last line
+    if (!waiting.length) continue;
+    // Never the owner's own chat: an old "ok" or "confirm" in it would run again.
+    const phone = await phoneOf(waiting[0].key);
+    if (!phone || phone === OWNER) continue;
+    for (const m of waiting) await handle(m).catch((e) => console.error("missed", e.message));
+  }
 }
 
 // History sync (arrives right after linking): every chat with activity before GO_LIVE
